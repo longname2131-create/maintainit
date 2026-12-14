@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS complaints (
   description TEXT NOT NULL,
   photo_file  TEXT,
   status      TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open','In Progress','Resolved')),
+  validity    TEXT NOT NULL DEFAULT 'Pending' CHECK (validity IN ('Pending','Valid','Invalid')),
+  validity_reason TEXT,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   resolved_at TEXT,

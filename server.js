@@ -36,10 +36,17 @@ function addColumnIfMissing(table, column, ddl) {
 }
 addColumnIfMissing('users', 'department_id', 'INTEGER REFERENCES departments(id)');
 addColumnIfMissing('complaints', 'ticket_id', 'TEXT');
+addColumnIfMissing('complaints', 'validity', "TEXT NOT NULL DEFAULT 'Pending' CHECK (validity IN ('Pending','Valid','Invalid'))");
+addColumnIfMissing('complaints', 'validity_reason', 'TEXT');
 db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
 
 // Every complaint has a ticket ID. Older complaints get theirs here (only rows that have none are touched).
 db.exec(`UPDATE complaints SET ticket_id = 'C-' || strftime('%Y', created_at) || '-' || printf('%05d', id) WHERE ticket_id IS NULL`);
+
+// Resolved complaints are records and should move to the archive automatically.
+db.exec(`UPDATE complaints
+         SET archived_at = COALESCE(resolved_at, updated_at, created_at)
+         WHERE status = 'Resolved' AND archived_at IS NULL`);
 
 // schema.sql and server.js must be from the same version. Stop with a clear message if schema.sql is out of date.
 {
@@ -234,6 +241,7 @@ const COMPLAINT_SQL = `
   SELECT c.id,
          c.ticket_id,
          b.code AS building, c.floor, c.room, c.description, c.status,
+         c.validity, c.validity_reason,
          c.photo_file IS NOT NULL AS has_photo,
          c.created_at, c.updated_at, c.resolved_at, c.archived_at,
          c.reporter_id, u.first_name || ' ' || u.last_name AS reporter, rr.name AS reporter_role
@@ -314,6 +322,12 @@ app.post('/api/complaints', auth,
       db.prepare('INSERT INTO complaint_updates (complaint_id, user_id, old_status, new_status, note, created_at) VALUES (?,?,?,?,?,?)')
         .run(newId, req.user.id, null, 'Open', 'Complaint submitted', t);
       db.prepare('UPDATE complaints SET ticket_id = ? WHERE id = ?').run(`C-${t.slice(0, 4)}-${String(newId).padStart(5, '0')}`, newId);
+      const staff = db.prepare(
+        `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
+          WHERE r.name IN ('admin','maintenance') AND u.archived_at IS NULL AND u.id != ?`
+      ).all(req.user.id);
+      const notify = db.prepare('INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?,?,?,?)');
+      for (const recipient of staff) notify.run(recipient.id, newId, `New complaint submitted: C-${t.slice(0, 4)}-${String(newId).padStart(5, '0')}`, t);
       return newId;
     })();
     const c = attachDepartments([db.prepare(COMPLAINT_SQL + ' WHERE c.id = ?').get(id)])[0];
@@ -332,6 +346,10 @@ app.get('/api/complaints', auth, (req, res) => {
   const dep = clean(req.query.department, 10);
   if (dep === 'none') where.push('NOT EXISTS (SELECT 1 FROM complaint_departments x WHERE x.complaint_id = c.id)');
   else if (/^\d+$/.test(dep)) { where.push('EXISTS (SELECT 1 FROM complaint_departments x WHERE x.complaint_id = c.id AND x.department_id = ?)'); params.push(Number(dep)); }
+  if (req.query.assigned_to_me === '1' && isStaff(req.user)) {
+    where.push('EXISTS (SELECT 1 FROM complaint_departments x WHERE x.complaint_id = c.id AND x.assigned_to = ?)');
+    params.push(req.user.id);
+  }
   const q = clean(req.query.q, 100);
   if (q) {
     where.push('(c.ticket_id LIKE ? OR c.description LIKE ? OR c.room LIKE ? OR b.code LIKE ? OR u.last_name LIKE ? OR u.first_name LIKE ?)');
@@ -383,6 +401,19 @@ app.patch('/api/complaints/:id', auth, (req, res) => {
     if (b.status !== undefined) {
       if (!STATUSES.includes(b.status)) return bad(res, 'Invalid status.');
       status = b.status;
+    }
+    let validity = c.validity || 'Pending';
+    let validityReason = c.validity_reason || null;
+    if (b.validity !== undefined) {
+      if (req.user.role !== 'admin') return bad(res, 'Only the administrator can review a complaint.', 403);
+      if (!['Pending', 'Valid', 'Invalid'].includes(b.validity)) return bad(res, 'Invalid review decision.');
+      const reason = b.validity === 'Invalid' ? clean(b.note, 1000) : null;
+      if (b.validity === 'Invalid' && !reason) return bad(res, 'Add a reason for marking this complaint not valid.');
+      if (b.validity !== validity || reason !== validityReason) {
+        validity = b.validity;
+        validityReason = reason;
+        notes.push(`Review decision: ${validity}${validity === 'Invalid' ? ` — ${reason}` : ''}`);
+      }
     }
     const current = db.prepare(
       `SELECT cd.department_id, cd.assigned_to, d.name FROM complaint_departments cd JOIN departments d ON d.id = cd.department_id WHERE cd.complaint_id = ?`
@@ -440,24 +471,53 @@ app.patch('/api/complaints/:id', auth, (req, res) => {
     }
 
     const userNote = clean(b.note, 1000);
+    const appendUserNote = userNote && !(validity === 'Invalid' && userNote === validityReason);
+    if (status === 'Resolved' && status !== c.status) notes.push('Automatically archived');
     const changed = notes.length > 0 || status !== c.status;
-    if (userNote) notes.push(userNote);
-    if (!changed && !userNote) return bad(res, 'Nothing to update.');
+    if (!changed && !appendUserNote) return bad(res, 'Nothing to update.');
+    if (appendUserNote) notes.push(userNote);
 
     db.transaction(() => {
-      db.prepare('UPDATE complaints SET status = ?, updated_at = ?, resolved_at = ? WHERE id = ?')
-        .run(status, t, status === 'Resolved' ? (c.resolved_at || t) : null, c.id);
+      const resolvedAt = status === 'Resolved' ? (c.resolved_at || t) : null;
+      const archivedAt = status === 'Resolved' ? (c.archived_at || resolvedAt) : c.archived_at;
+      db.prepare('UPDATE complaints SET status = ?, validity = ?, validity_reason = ?, updated_at = ?, resolved_at = ?, archived_at = ? WHERE id = ?')
+        .run(status, validity, validityReason, t, resolvedAt, archivedAt, c.id);
       // Tell the person who reported it (the bell icon), unless they changed it themselves.
       if (status !== c.status && c.reporter_id !== req.user.id) {
         const what = status === 'Resolved' ? 'has been resolved' : status === 'In Progress' ? 'is now in progress' : 'was reopened';
         db.prepare('INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?,?,?,?)')
           .run(c.reporter_id, c.id, `Your complaint ${c.ticket_id} ${what}.`, t);
       }
+      if (status === 'Resolved' && status !== c.status && req.user.role === 'maintenance') {
+        const admins = db.prepare(
+          `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE r.name = 'admin' AND u.archived_at IS NULL`
+        ).all();
+        const notify = db.prepare('INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?,?,?,?)');
+        for (const admin of admins) {
+          notify.run(admin.id, c.id, `Complaint ${c.ticket_id} was resolved by ${req.user.first_name} ${req.user.last_name}.`, t);
+        }
+      }
+      if ((validity !== c.validity || validityReason !== c.validity_reason) && c.reporter_id !== req.user.id) {
+        const decision = validity === 'Invalid'
+          ? `was marked not valid. Reason: ${validityReason}`
+          : validity === 'Valid' ? 'was marked valid' : 'was returned to pending review';
+        db.prepare('INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?,?,?,?)')
+          .run(c.reporter_id, c.id, `Your complaint ${c.ticket_id} ${decision}.`, t);
+      }
       if (plan) {
         for (const x of current) {
           if (!plan.some((p) => p.id === x.department_id)) db.prepare('DELETE FROM complaint_departments WHERE complaint_id = ? AND department_id = ?').run(c.id, x.department_id);
         }
         for (const p of plan) {
+          const before = curMap.get(p.id);
+          if (p.who && p.who !== before?.assigned_to) {
+            const notify = db.prepare('INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?,?,?,?)');
+            if (p.who !== req.user.id) notify.run(p.who, c.id, `Complaint ${c.ticket_id} assigned to you for ${p.name}.`, t);
+            if (req.user.role === 'admin') {
+              notify.run(req.user.id, c.id, `You assigned ${p.whoName} to complaint ${c.ticket_id} for ${p.name}.`, t);
+            }
+          }
           db.prepare(`INSERT INTO complaint_departments (complaint_id, department_id, assigned_to, created_at) VALUES (?,?,?,?)
                       ON CONFLICT(complaint_id, department_id) DO UPDATE SET assigned_to = excluded.assigned_to`).run(c.id, p.id, p.who, t);
         }

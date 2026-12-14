@@ -75,9 +75,10 @@ main.content { flex: 1; min-width: 0; padding: 32px 5%; }
 .panel h3 + .hint { margin-top: -10px; }
 .hint { color: var(--muted); font-size: .9rem; }
 .panel label { color: #d36600; }
-.toolbar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.toolbar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
 .toolbar input { max-width: 280px; }
 .toolbar select { max-width: 180px; }
+.toolbar .assigned-filter { margin: 0; white-space: nowrap; }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 th, td { padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -87,6 +88,9 @@ tr.archived td { color: #8a94a3; }
 .s-open { color: #8b2303; background: #ffe7d6; }
 .s-in-progress { color: #8a5a00; background: #fff0c2; }
 .s-resolved { color: #0a6a2c; background: #d9f5e3; }
+.s-not-valid { color: #9b1c1c; background: #fde2e2; }
+.s-valid { color: #0a6a2c; background: #d9f5e3; }
+.s-pending { color: #8a5a00; background: #fff0c2; }
 .s-fail { color: #9b1c1c; background: #fde2e2; }
 .empty { padding: 26px 0; color: var(--muted); text-align: center; }
 .bars { display: grid; gap: 10px; }

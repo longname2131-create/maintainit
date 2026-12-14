@@ -22,8 +22,8 @@ Put your logo at `public/ldcu.jpg.png`. If the file is missing, a letter "L" sho
 | Role | Can do |
 |---|---|
 | Student / Faculty | Sign up, log in, submit complaints with a photo, follow their own complaints, edit the description while Open, archive their resolved complaints |
-| Maintenance staff | See complaints (they start on their own department's list), change status, assign to themselves, add notes, archive resolved ones |
-| Administrator | Everything above, plus routing complaints to departments, Departments, Users (create staff, set their department, change roles, reset passwords, archive accounts), Login logs, Reports, CSV export |
+| Maintenance staff | See complaints (they start on their own department's list), filter to complaints assigned to them, change status, assign to themselves, add notes, archive resolved ones |
+| Administrator | Everything above, plus review complaints as valid or not valid (with a reason), route complaints to departments, Departments, Users (create staff, set their department, change roles, reset passwords, archive accounts), Login logs, Reports, CSV export |
 
 Maintenance and admin accounts are created by the administrator (Users page). Sign-up is only for students and faculty, and only with an `@liceo.edu.ph` email (change with `EMAIL_DOMAIN=...`).
 
@@ -47,8 +47,9 @@ Upgrading an older copy: just replace the files and run `npm start`. Your existi
 | `login_logs` | every login attempt: who, when, success or failure, reason, IP |
 | `departments` | repair teams (name, keywords used for suggestions, `archived_at`) |
 | `buildings` | SAC, NAC, WAC, EAC |
-| `complaints` | reporter, building, floor, room, description, photo, status, department, assigned staff, `archived_at` |
-| `complaint_updates` | history of each status change, assignment and note |
+| `complaints` | reporter, building, floor, room, description, photo, status, validity decision and reason, department, assigned staff, `archived_at` |
+| `complaint_updates` | history of each status change, review decision, assignment and note |
+| `notifications` | in-app updates for reporters and staff; mark each user's items as read |
 
 Nothing is deleted. Users, complaints, history and login logs are archived or kept, and the database itself refuses `DELETE` on them. To look inside, open the `.db` file with DB Browser for SQLite (sqlitebrowser.org).
 
@@ -66,6 +67,7 @@ Nothing is deleted. Users, complaints, history and login logs are archived or ke
 - Sign-up roles are Student and Faculty (your sign-up page said "Teacher", which is stored as Faculty).
 - Room choices now depend on the floor (2nd floor shows 201 to 208).
 - The dashboard numbers come from the database instead of fixed values.
+- Staff receive bell notifications for new complaints and assignments; administrators are also notified when maintenance resolves a complaint, and reporters receive status and review updates.
 - Forgot password: the administrator resets it (no email service is connected).
 "# MaintainIT-LDCU2026-2027" 
 "# MaintainIT-LDCU2026-2027" 

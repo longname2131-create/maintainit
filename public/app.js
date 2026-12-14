@@ -86,13 +86,14 @@ const bellHtml = () => `<div class="bellwrap">
 function renderBell() {
   const btn = $('#bell');
   if (!btn) return;
+  const items = notifState.items;
   const n = notifState.unread;
   btn.setAttribute('aria-label', n ? `Notifications, ${n} unread` : 'Notifications');
   const count = $('#bellcount');
   count.hidden = !n;
   count.textContent = n > 99 ? '99+' : String(n);
-  $('#bellist').innerHTML = notifState.items.length
-    ? notifState.items.map((it) => `<li><button type="button" class="nitem ${it.is_read ? '' : 'unread'}" data-nc="${it.complaint_id}"><span>${esc(it.message)}</span><small>${fmt(it.created_at)}</small></button></li>`).join('')
+  $('#bellist').innerHTML = items.length
+    ? items.map((it) => `<li><button type="button" class="nitem ${it.is_read ? '' : 'unread'}" data-nc="${it.complaint_id}"><span>${esc(it.message)}</span><small>${fmt(it.created_at)}</small></button></li>`).join('')
     : '<li class="nempty">No notifications yet.</li>';
   $('#markall').disabled = !n;
 }
@@ -325,7 +326,7 @@ async function openDetail(id) {
   const suggested = c.departments.length ? [] : (d.suggested_department_ids || []).map((i) => depts.find((x) => x.id === i)).filter(Boolean);
   const allDepts = depts.slice();
   for (const x of c.departments) if (!allDepts.some((y) => y.id === x.id)) allDepts.push({ id: x.id, name: x.name + ' (archived)' });
-  const canArchive = !c.archived_at && (me.role === 'admin' || (c.status === 'Resolved' && (isStaff() || c.reporter_id === me.id)));
+  const canArchive = !c.archived_at && c.status !== 'Resolved' && me.role === 'admin';
   const canEdit = !isStaff() && c.reporter_id === me.id && c.status === 'Open' && !c.archived_at;
   const myRow = c.departments.find((x) => x.id === me.department_id);
   const editable = isStaff() && !c.archived_at;
@@ -336,6 +337,7 @@ async function openDetail(id) {
       <dt>Ticket ID</dt><dd><span class="ticket">${esc(c.ticket_id)}</span></dd>
       <dt>Location</dt><dd>${esc(c.building)} · ${esc(c.floor)} · Room ${esc(c.room)}</dd>
       <dt>Reported by</dt><dd>${esc(c.reporter)} (${esc(ROLE_LABEL[c.reporter_role])})</dd>
+      <dt>Validity</dt><dd>${badge(c.validity === 'Invalid' ? 'Not valid' : c.validity || 'Pending')}${c.validity === 'Invalid' && c.validity_reason ? `<br>${esc(c.validity_reason)}` : ''}</dd>
       <dt>Reported</dt><dd>${fmt(c.created_at)}</dd>
       <dt>Departments</dt><dd>${c.departments.length ? c.departments.map((x) => `${esc(x.name)} — ${esc(x.assignee || 'nobody assigned yet')}`).join('<br>') : 'Not routed yet'}</dd>
       ${c.resolved_at ? `<dt>Resolved</dt><dd>${fmt(c.resolved_at)}</dd>` : ''}
@@ -347,6 +349,7 @@ async function openDetail(id) {
     <ul class="history">${d.updates.map((u) => `<li><strong>${esc(u.by_name)}</strong> <small>${fmt(u.created_at)}</small><br>
       ${u.old_status !== u.new_status ? `${u.old_status ? esc(u.old_status) + ' → ' : ''}${esc(u.new_status)}${u.note ? ' · ' : ''}` : ''}${esc(u.note || '')}</li>`).join('')}</ul>
     ${editable ? `<form class="dlg-actions" id="upd">
+      ${admin ? `<div><label for="validity">Complaint review</label><select id="validity"><option value="Pending" ${!c.validity || c.validity === 'Pending' ? 'selected' : ''}>Pending review</option><option value="Valid" ${c.validity === 'Valid' ? 'selected' : ''}>Valid</option><option value="Invalid" ${c.validity === 'Invalid' ? 'selected' : ''}>Not valid — reject complaint</option></select></div>` : ''}
       <div class="row"><div><label for="st">Status</label><select id="st">${['Open', 'In Progress', 'Resolved'].map((s) => `<option ${s === c.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div></div>
       ${admin ? `<fieldset class="deptbox"><legend>Departments (up to ${MAX}) and who handles each</legend>
           <div id="drows"></div>
@@ -354,7 +357,7 @@ async function openDetail(id) {
           <p><button type="button" class="btn ghost small" id="addd">+ Add department</button></p></fieldset>`
         : myRow ? `<label class="check"><input type="checkbox" id="me" ${myRow.assigned_to === me.id ? 'checked' : ''}> I am handling this for ${esc(myRow.name)}</label>`
         : `<p class="hint">${c.departments.length ? 'This complaint is not routed to your department, so only the administrator can assign it.' : 'The administrator has not routed this complaint yet.'}</p>`}
-      <label for="nt">Note (optional)</label><textarea id="nt" maxlength="1000" placeholder="What was done, or what is needed?"></textarea>
+      <label for="nt">${admin ? (c.validity === 'Invalid' ? 'Reason for marking not valid' : 'Review / repair note (required when marking not valid)') : 'Note (optional)'}</label><textarea id="nt" maxlength="1000" placeholder="Explain the review decision or describe what was done or is needed.">${admin && c.validity === 'Invalid' ? esc(c.validity_reason || '') : ''}</textarea>
       <p class="row" style="margin-top:14px"><button class="btn" type="submit">Save update</button></p>
       <div class="msg" id="m" role="status"></div></form>` : ''}
     ${canEdit ? `<form class="dlg-actions" id="edit"><label for="ed">Edit your description</label><textarea id="ed" maxlength="2000">${esc(c.description)}</textarea>
@@ -364,6 +367,9 @@ async function openDetail(id) {
       ${c.archived_at ? '<button class="btn small" id="rest">Restore</button>' : ''}
     </div></div>`;
   dlg.showModal();
+  if (editable && admin) $('#validity', dlg).addEventListener('change', () => {
+    if ($('#validity', dlg).value !== 'Invalid') $('#nt', dlg).value = '';
+  });
 
   // Admin: department rows, each with its own worker list (only people from that department).
   let rows = c.departments.map((x) => ({ id: x.id, assigned_to: x.assigned_to }));
@@ -417,6 +423,8 @@ async function openDetail(id) {
   act('#upd', () => {
     const body = { status: $('#st', dlg).value, note: $('#nt', dlg).value };
     if (admin) {
+      body.validity = $('#validity', dlg).value;
+      if (body.validity === 'Invalid' && !body.note.trim()) throw new Error('Add a reason explaining why this complaint is not valid.');
       if (rows.some((r) => !r.id)) throw new Error('Pick a department for each row, or remove the empty one.');
       body.departments = rows.map((r) => ({ id: r.id, assigned_to: r.assigned_to }));
     } else if ($('#me', dlg)) body.assigned_to_me = $('#me', dlg).checked;
@@ -480,7 +488,7 @@ async function staffDashboard(view) {
     const rows = o.byRole.filter((r) => roles.includes(r.role));
     return { label, people: rows.reduce((n, r) => n + r.people, 0), complaints: rows.reduce((n, r) => n + r.complaints, 0) };
   };
-  const groups = [roleRow('Students', ['student']), roleRow('Faculty', ['faculty']), roleRow('Staff', ['maintenance', 'admin'])];
+  const groups = [roleRow('Students', ['student']), roleRow('Faculty', ['faculty'])];
   const maxPeople = Math.max(1, ...groups.map((g) => g.people));
   const mineDept = me.role === 'maintenance' && me.department_id;
   view.innerHTML = `
@@ -588,12 +596,14 @@ async function complaintsView(archived) {
       <input id="q" type="search" placeholder="Search ticket ID, description, room…" aria-label="Search complaints">
       <select id="stf" aria-label="Filter by status"><option value="">All statuses</option><option>Open</option><option>In Progress</option><option>Resolved</option></select>
       ${isStaff() ? `<select id="dpf" aria-label="Filter by department"><option value="">All departments</option>${depts.map((d) => `<option value="${d.id}" ${String(d.id) === mine ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}<option value="none">Not routed yet</option></select>` : ''}
+      ${isStaff() && !archived ? '<label class="check assigned-filter"><input id="assigned" type="checkbox"> Assigned to me</label>' : ''}
     </div><div id="list"></div></section>`;
   let timer;
   async function load() {
     const qs = new URLSearchParams({ archived: archived ? '1' : '0', limit: '200', q: $('#q').value, status: $('#stf').value });
     const dp = $('#dpf');
     if (dp && dp.value) qs.set('department', dp.value);
+    if ($('#assigned') && $('#assigned').checked) qs.set('assigned_to_me', '1');
     const { complaints } = await api('/api/complaints?' + qs);
     const box = $('#list');
     if (box) box.innerHTML = complaintsTable(complaints);
@@ -601,6 +611,7 @@ async function complaintsView(archived) {
   $('#q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
   $('#stf').addEventListener('change', load);
   if ($('#dpf')) $('#dpf').addEventListener('change', load);
+  if ($('#assigned')) $('#assigned').addEventListener('change', load);
   bindOpen(view);
   load();
 }
@@ -746,9 +757,10 @@ function helpView() {
   view.innerHTML = `<section class="panel narrow help"><dl>
     <dt>How do I report a problem?</dt><dd>Go to the Dashboard, choose the building, floor and room, describe the problem and attach a photo. The photo is required so staff can see the specific problem.</dd>
     <dt>What do the statuses mean?</dt><dd>Open: waiting for maintenance. In Progress: someone is working on it. Resolved: the work is done.</dd>
-    <dt>Can I change a complaint?</dt><dd>You can edit the description while it is Open. Once it is resolved you can archive it.</dd>
+    <dt>Can I change a complaint?</dt><dd>You can edit the description while it is Open. When a complaint is resolved, it is automatically moved to the Archive.</dd>
     <dt>Why is there no delete button?</dt><dd>Complaints are archived instead of deleted so the school keeps a record. Archived items can be restored.</dd>
-    <dt>How will I know when my problem is being fixed?</dt><dd>The bell at the top shows a number when staff change the status of a complaint you filed (in progress, resolved). Click a message to open that complaint, or choose Mark all as read.</dd>
+    <dt>How will I know when my problem is being fixed?</dt><dd>The bell at the top shows complaint submissions and repair updates. Staff receive alerts for newly submitted complaints and assignments, and administrators are notified when maintenance marks a complaint resolved. Click an alert to open the complaint, or choose Mark all as read.</dd>
+    <dt>How are complaints reviewed?</dt><dd>An administrator can mark a complaint valid or not valid. Complaints marked not valid are rejected, and the administrator must add a reason explaining the decision.</dd>
     <dt>Who fixes my problem?</dt><dd>The administrator sends each complaint to the right team (for example Plumbing for a leak, IT for the internet), and to up to three teams when a problem needs more than one, then to a person on each team. You can see the teams on your complaint.</dd>
     <dt>I forgot my password.</dt><dd>Ask the school administrator to reset it for you.</dd></dl></section>`;
 }
